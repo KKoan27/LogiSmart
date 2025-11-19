@@ -5,7 +5,6 @@ from neo4j import GraphDatabase, exceptions
 # import getpass # Para pedir a senha de forma segura (opcional, mas recomendado) # REMOVIDO
 
 # Classe principal para gerenciar as operações de logística com o Neo4j
-# (Esta classe permanece IDÊNTICA à versão anterior - é o nosso "motor")
 class LogisticsGraph:
 
     def __init__(self, uri, user, password):
@@ -52,7 +51,6 @@ class LogisticsGraph:
                 result = session.execute_write(
                     self._execute_tx, query, id=id, nome=nome, endereco=endereco, cidade=cidade
                 )
-                # --- MELHORIA: Verificar se a operação foi bem-sucedida ---
                 if result and result[0].get('cd'):
                     print(f"Centro de Distribuição adicionado/atualizado: {result[0]['cd']['nome']}")
                 else:
@@ -76,7 +74,6 @@ class LogisticsGraph:
                 result = session.execute_write(
                     self._execute_tx, query, id=id, nome=nome, endereco=endereco, capacidade_carga=capacidade_carga
                 )
-                # --- MELHORIA: Verificar se a operação foi bem-sucedida ---
                 if result and result[0].get('pc'):
                     print(f"Ponto de Coleta adicionado/atualizado: {result[0]['pc']['nome']}")
                 else:
@@ -100,7 +97,6 @@ class LogisticsGraph:
                 result = session.execute_write(
                     self._execute_tx, query, id=id, nome=nome, endereco_entrega=endereco_entrega
                 )
-                # --- MELHORIA: Verificar se a operação foi bem-sucedida ---
                 if result and result[0].get('c'):
                     print(f"Cliente adicionado/atualizado: {result[0]['c']['nome']}")
                 else:
@@ -128,7 +124,6 @@ class LogisticsGraph:
                     self._execute_tx, query, id_origem=id_origem, id_destino=id_destino, 
                     distancia=distancia, tempo_medio=tempo_medio, custo_pedagio=custo_pedagio
                 )
-                # --- MELHORIA: Verificar se a rota foi criada e dar feedback de erro específico ---
                 if result and result[0].get('tipo_relacionamento'):
                     print(f"Rota :ROTA_PARA criada/atualizada de {id_origem} para {id_destino}.")
                 else:
@@ -142,9 +137,6 @@ class LogisticsGraph:
         """
         Encontra o caminho mais curto entre dois nós com base em uma propriedade de peso.
         (Cobre Otimização 1 e 2).
-        
-        Esta consulta nativa encontra TODOS os caminhos, calcula o peso de cada um
-        usando REDUCE, ordena pelo peso e retorna o menor (LIMIT 1).
         """
         query = f"""
         MATCH (start {{id: $start_id}}), (end {{id: $end_id}})
@@ -168,9 +160,6 @@ class LogisticsGraph:
         """
         Encontra o caminho mais curto, mas evitando um nó específico.
         (Cobre Otimização 3 - Análise de Falha).
-        
-        A cláusula WHERE NONE garante que o nó a ser evitado não esteja em
-        nenhum dos caminhos considerados.
         """
         query = f"""
         MATCH (start {{id: $start_id}}), (end {{id: $end_id}}), (avoid {{id: $avoid_id}})
@@ -191,12 +180,37 @@ class LogisticsGraph:
             print(f"Erro ao buscar rota (evitando nó): {e}", file=sys.stderr)
             return None
 
+    # --- NOVA FUNÇÃO ADICIONADA: Recomendação Logística ---
+    def find_closest_distribution_center(self, client_id):
+        """
+        Encontra qual Centro de Distribuição (CD) está mais próximo de um cliente específico
+        em termos de Distância.
+        (Cobre o requisito 'Recomendação Logística' e 'Descobrir qual CD é mais próximo do cliente')
+        """
+        query = """
+        MATCH (cliente:Cliente {id: $client_id})
+        MATCH (cd:CentroDistribuicao)
+        MATCH p = (cd)-[:ROTA_PARA*]->(cliente)
+        WITH cd, p, REDUCE(dist = 0.0, r IN relationships(p) | dist + r.distancia) AS total_dist
+        RETURN cd.id AS cd_id, cd.nome AS cd_nome, total_dist
+        ORDER BY total_dist ASC
+        LIMIT 1
+        """
+        try:
+            with self.driver.session() as session:
+                result = session.execute_read(self._execute_tx, query, client_id=client_id)
+                if not result:
+                    return None
+                return result[0]
+        except Exception as e:
+            print(f"Erro ao buscar CD mais próximo: {e}", file=sys.stderr)
+            return None
+
     # --- Funções Auxiliares e de Limpeza ---
 
     def clear_database(self):
         """
         Limpa todos os nós e relacionamentos do banco de dados.
-        Útil para testes.
         """
         print("Limpando o banco de dados...")
         query = "MATCH (n) DETACH DELETE n"
@@ -209,25 +223,16 @@ class LogisticsGraph:
 
     @staticmethod
     def _execute_tx(tx, query, **parameters):
-        """
-        Função auxiliar para executar uma transação (leitura ou escrita).
-        """
         result = tx.run(query, **parameters)
-        # Consome o resultado para obter os registros
         return [record for record in result]
 
 
 # --- Funções do Front-end (Menu Interativo) ---
 
 def get_numeric_input(prompt, input_type=float, default=None):
-    """
-    Função auxiliar para garantir que o usuário insira um número.
-    --- MELHORIA: Aceita um valor padrão (default) se o usuário apenas teclar Enter. ---
-    """
     while True:
         try:
             value_str = input(prompt)
-            # Se o usuário não digitar nada e um padrão for fornecido
             if not value_str and default is not None:
                 return default
             value = input_type(value_str)
@@ -236,9 +241,6 @@ def get_numeric_input(prompt, input_type=float, default=None):
             print(f"Entrada inválida. Por favor, insira um número válido ({input_type.__name__}).")
 
 def menu_cadastro(logistica_app):
-    """
-    Exibe o menu de cadastro de Nós e Relacionamentos (Funções 1 e 2).
-    """
     while True:
         print("\n--- Menu de Cadastro ---")
         print("1. Cadastrar Centro de Distribuição")
@@ -278,7 +280,6 @@ def menu_cadastro(logistica_app):
             id_destino = input("ID do Ponto de Destino (ex: HUB_CAMPINAS): ")
             distancia = get_numeric_input("Distância (km): ", float)
             tempo_medio = get_numeric_input("Tempo Médio (min): ", float)
-            # --- MELHORIA: Usar o 'default=0.0' para tornar o campo opcional ---
             custo_pedagio = get_numeric_input("Custo Pedágio (opcional, [Enter] para 0): ", float, default=0.0)
             logistica_app.add_rota(id_origem, id_destino, distancia, tempo_medio, custo_pedagio)
         
@@ -288,14 +289,12 @@ def menu_cadastro(logistica_app):
             print("Opção inválida. Tente novamente.")
 
 def menu_consultas(logistica_app):
-    """
-    Exibe o menu de Consultas de Otimização (Função 3).
-    """
     while True:
         print("\n--- Menu de Consultas de Otimização ---")
         print("1. Encontrar Rota mais Curta (por Distância)")
         print("2. Encontrar Rota mais Rápida (por Tempo)")
         print("3. Análise de Falha (Rota alternativa evitando um Hub)")
+        print("4. Recomendação: CD mais próximo (Para Cliente)")
         print("0. Voltar ao Menu Principal")
         
         choice = input("Escolha uma opção: ")
@@ -345,7 +344,20 @@ def menu_consultas(logistica_app):
                 print(f"  -> Custo Total: {rota['total_weight']:.2f} {unidade}")
             else:
                 print(f"  -> Nenhuma rota alternativa encontrada entre {start_id} e {end_id} evitando {avoid_id}.")
-        
+
+        # --- NOVA OPÇÃO ADICIONADA NO MENU ---
+        elif choice == '4':
+            print("\n[Recomendação: Centro de Distribuição mais Próximo]")
+            client_id = input("ID do Cliente (ex: CLIENTE_A): ")
+            
+            resultado = logistica_app.find_closest_distribution_center(client_id)
+            
+            if resultado:
+                print(f"  -> CD Recomendado: {resultado['cd_nome']} (ID: {resultado['cd_id']})")
+                print(f"  -> Distância Total: {resultado['total_dist']:.2f} km")
+            else:
+                print(f"  -> Não foi possível encontrar um CD conectado ao cliente {client_id}.")
+
         elif choice == '0':
             break
         else:
@@ -355,25 +367,20 @@ def menu_consultas(logistica_app):
 # --- Bloco de Execução Principal (Aplicação de Console) ---
 if __name__ == "__main__":
     
-
     #credenciais do Neo4j Aura
     URI = "neo4j+s://640c3790.databases.neo4j.io"
-    USER = "neo4j" # O usuário padrão do Aura é 'neo4j'
-    
-    PASSWORD = "NYMR1xxALNIYV_v4qie3wDo811v3t4MwlG1WjYRi9xk" # <- COLOQUE SUA SENHA AQUI
+    USER = "neo4j" 
+    PASSWORD = "NYMR1xxALNIYV_v4qie3wDo811v3t4MwlG1WjYRi9xk" # <- Mantenha suas credenciais
 
     logistica_app = None
     try:
-        # 1. Conectar ao banco de dados
         print(f"Conectando ao banco de dados em {URI}...")
         logistica_app = LogisticsGraph(URI, USER, PASSWORD)
 
-        # 2. Loop do Menu Principal
         while True:
             print("\n--- MENU PRINCIPAL: OTIMIZAÇÃO DE ROTAS (NEO4J) ---")
             print("1. Gerenciar Cadastros (Nós e Rotas)")
             print("2. Consultas de Otimização de Rotas")
-            # print("3. LIMPAR TODO o Banco de Dados (CUIDADO!)") # REMOVIDO
             print("0. Sair")
             
             main_choice = input("Escolha uma opção: ")
@@ -384,7 +391,6 @@ if __name__ == "__main__":
             elif main_choice == '2':
                 menu_consultas(logistica_app)
             
-  
             elif main_choice == '0':
                 print("Saindo...")
                 break
@@ -393,7 +399,6 @@ if __name__ == "__main__":
                 print("Opção inválida. Tente novamente.")
 
     except exceptions.AuthError:
-        # Erro de autenticação já é tratado na classe, mas podemos pegar aqui de novo
         print("\n[ERRO FATAL] A senha informada está incorreta. Encerrando aplicação.", file=sys.stderr)
     except exceptions.ServiceUnavailable as e:
         print(f"\n[ERRO FATAL] Não foi possível conectar ao banco de dados: {e}", file=sys.stderr)
@@ -401,10 +406,5 @@ if __name__ == "__main__":
         print(f"\nOcorreu um erro inesperado: {e}", file=sys.stderr)
     
     finally:
-        # 4. Fechar a conexão
         if logistica_app:
             logistica_app.close()
-
-
-
-            
